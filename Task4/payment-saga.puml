@@ -1,0 +1,171 @@
+@startuml
+
+title OrchestrPay Payment Saga
+
+|Customer|
+start
+:Инициировать платёж;
+
+|Orchestrator|
+:Создать платёж (статус INITIATED);
+:Запрос на списание средств у Payment Service;
+
+|Payment Service|
+:Списание средств с аккаунта клиента;
+
+if (Списание успешно?) then (нет)
+  |Orchestrator|
+  :Обновить статус: DECLINED (debit failed);
+
+  |Notification Service|
+  :Уведомить клиента об отказе,\nденьги не списаны;
+
+  stop
+  
+else (да)
+  |Orchestrator|
+  :Обновить статус: DEBITED;
+
+  floating note right
+    Pivot-точка:
+    деньги уже списаны.
+    Далее либо перевод мерчанту,
+    либо автоматический возврат.
+  end note
+
+  :Отправить запрос во FraudCheck Service;
+
+  |FraudCheck Service|
+  :Автоматическая антифрод-проверка;
+
+  |Orchestrator|
+  if (Решение автофрода?) then (Разрешить)
+    :Статус: DECISION_APPROVED;
+
+    ' Ветка успешного платежа
+
+    |Orchestrator|
+    :Инициировать перевод средств мерчанту;
+
+    |Payment Service|
+    :Перевод средств контрагенту;
+
+    if (Перевод успешен?) then (да)
+      |Orchestrator|
+      :Обновить статус: COMPLETED;
+
+      |Notification Service|
+      :Уведомить клиента об успешном платеже;
+
+      stop
+    else (нет)
+      |Orchestrator|
+      :Ошибка перевода, требуется компенсация;
+      :Инициировать возврат средств клиенту;
+
+      |Payment Service|
+      :Выполнить возврат средств;
+
+      if (Возврат успешен?) then (да)
+        |Orchestrator|
+        :Обновить статус: REFUNDED;
+
+        |Notification Service|
+        :Уведомить клиента:\nплатёж не прошёл, деньги возвращены;
+
+        stop
+      else (нет)
+        |Orchestrator|
+        :Обновить статус: FAILED;
+
+        |Notification Service|
+        :Уведомить о проблеме с возвратом,\nрекомендовать связаться с поддержкой;
+
+        |Customer Support|
+        :Создать инцидент для ручного разбора;
+
+        stop
+      endif
+    endif
+
+  elseif (Запретить)
+    :Статус: DECISION_DECLINED;
+
+    ' Ветка авто-отклонения с возвратом
+
+    |Orchestrator|
+    :Инициировать возврат средств клиенту;
+
+    |Payment Service|
+    :Выполнить возврат средств;
+
+    if (Возврат успешен?) then (да)
+      |Orchestrator|
+      :Обновить статус: REFUNDED;
+
+      fork
+        |Notification Service|
+        :Уведомить клиента:\nплатёж отклонён, деньги возвращены;
+      fork again
+        |Security|
+        :Создать событие о подозрительной операции;
+      end fork
+
+      stop
+    else (нет)
+      |Orchestrator|
+      :Обновить статус: FAILED;
+
+      |Notification Service|
+      :Уведомить о проблеме с возвратом,\nрекомендовать связаться с поддержкой;
+
+      |Customer Support|
+      :Создать инцидент для ручного разбора;
+
+      stop
+    endif
+
+  else (Ручная проверка)
+
+    ' Ветка ручной проверки с cut-off
+
+    |Orchestrator|
+    :Обновить статус: UNDER_MANUAL_REVIEW;
+
+    |Notification Service|
+    :Уведомить клиента:\nплатёж на ручной проверке;
+
+    |Security|
+    :Создать задачу на ручную проверку\n(дедлайн 20 минут);
+
+    |Orchestrator|
+    if (Решение получено до cut-off?) then (да)
+      if (Оператор одобрил?) then (да)
+        :Решение: APPROVED;
+
+        |Orchestrator|
+        :Дальнейшие шаги такие же,\nкак в ветке авто-одобрения\n(перевод → при ошибке - возврат);
+
+        stop
+      else (нет)
+        :Решение: DECLINED;
+
+        |Orchestrator|
+        :Дальнейшие шаги такие же,\nкак в ветке авто-отклонения\n(возврат → уведомления → событие безопасности);
+
+        stop
+      endif
+    else (нет)
+      :cut-off истёк, решения нет;
+
+      :Авто-решение: APPROVED по умолчанию;
+
+      |Orchestrator|
+      :Дальнейшие шаги такие же,\nкак в ветке авто-одобрения\n(перевод → при ошибке - возврат);
+
+      stop
+    endif
+  endif
+endif
+
+@enduml
